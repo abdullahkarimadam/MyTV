@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IPTV Player - Improved Custom Delete</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        body { background: #0d0d0d; color: #ddd; font-size: 0.95rem; }
+        .channel-list { max-height: 45vh; overflow-y: auto; }
+        .ratio-16x9 { --bs-aspect-ratio: 56.25%; }
+        #player { background: #000; }
+        .list-group-item { padding: 0.5rem 1rem; font-size: 0.9rem; display: flex; justify-content: space-between; align-items: center; }
+        .fav-btn { background: none; border: none; color: #ff6b6b; font-size: 1.2rem; cursor: pointer; padding: 0 8px; }
+        .fav-btn.favorited { color: #ff4444; }
+        select.form-select, input.form-control { font-size: 0.9rem; }
+        .delete-custom-btn { display: none; background: #dc3545; border: none; color: white; font-size: 0.85rem; padding: 0.25rem 0.75rem; border-radius: 4px; }
+        .delete-custom-btn:hover { background: #c82333; }
+        .custom-selected .delete-custom-btn { display: inline-block; }
+        @media (min-width: 576px) { .channel-list { max-height: 65vh; } }
+    </style>
+</head>
+<body>
+    <div class="container-fluid py-2">
+        <h4 class="text-center mb-2">IPTV Player</h4>
+
+        <div class="d-flex gap-2 mb-2 flex-wrap">
+            <button class="btn btn-outline-light btn-sm flex-grow-1" onclick="showAllChannels()">All Channels</button>
+            <button class="btn btn-outline-danger btn-sm flex-grow-1" onclick="showFavorites()">Favorites (<span id="favCount">0</span>)</button>
+        </div>
+        
+        <div class="row g-2 mb-2">
+            <div class="col-7 col-sm-6">
+                <select id="playlistSelect" class="form-select form-select-sm" onchange="toggleDeleteButton()"></select>
+            </div>
+            <div class="col-5 col-sm-6 d-flex gap-1 align-items-center">
+                <button class="btn btn-primary btn-sm flex-grow-1" onclick="loadSelected()">Load</button>
+                <button class="btn btn-outline-light btn-sm" onclick="showAddCustom()">+ Custom</button>
+                <button id="deleteCustomBtn" class="delete-custom-btn" onclick="deleteSelectedCustom()">Delete</button>
+            </div>
+        </div>
+
+        <div id="customInputGroup" class="input-group input-group-sm mb-2" style="display:none;">
+            <input type="text" id="customUrl" class="form-control" placeholder="http://.../playlist.m3u8 or .m3u">
+            <button class="btn btn-success" onclick="addCustomPlaylist()">Add</button>
+            <button class="btn btn-outline-secondary" onclick="hideAddCustom()">Cancel</button>
+        </div>
+
+        <div class="input-group input-group-sm mb-2">
+            <input type="text" id="channelSearch" class="form-control" placeholder="Search..." onkeyup="searchChannels()">
+        </div>
+
+        <div id="loading" class="text-center my-3" style="display:none;">
+            <div class="spinner-border spinner-border-sm text-light"></div>
+            <small class="d-block mt-1">Loading...</small>
+        </div>
+
+        <div class="row g-2">
+            <div class="col-12 col-sm-5 col-md-4">
+                <ul id="channelList" class="list-group channel-list"></ul>
+            </div>
+            <div class="col-12 col-sm-7 col-md-8">
+                <div class="ratio ratio-16x9 rounded overflow-hidden">
+                    <video id="player" class="w-100 h-100" controls autoplay playsinline></video>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let channels = [];
+        let currentView = 'all';
+        const video = document.getElementById('player');
+        let hls = null;
+        let customPlaylists = JSON.parse(localStorage.getItem('customIPTVPlaylists')) || [];
+        let favorites = JSON.parse(localStorage.getItem('iptvFavorites')) || [];
+        const select = document.getElementById('playlistSelect');
+        const deleteBtn = document.getElementById('deleteCustomBtn');
+
+        const presets = [
+            { name: "🇳🇱 Netherlands (NL)", url: "https://iptv-org.github.io/iptv/countries/nl.m3u", isCustom: false },
+            { name: "🇵🇭 Philippines", url: "https://iptv-org.github.io/iptv/countries/ph.m3u", isCustom: false },
+            { name: "🇺🇸 United States", url: "https://iptv-org.github.io/iptv/countries/us.m3u", isCustom: false },
+            { name: "🇬🇧 United Kingdom", url: "https://iptv-org.github.io/iptv/countries/gb.m3u", isCustom: false },
+            { name: "🌐 All by Category", url: "https://iptv-org.github.io/iptv/index.category.m3u", isCustom: false },
+            { name: "🌍 Full Worldwide", url: "https://iptv-org.github.io/iptv/index.m3u", isCustom: false }
+            // ← Add more countries here if you want the full list
+        ];
+
+        function populateSelect() {
+            select.innerHTML = '';
+            presets.forEach(p => {
+                const opt = new Option(p.name, p.url);
+                opt.dataset.isCustom = 'false';
+                select.add(opt);
+            });
+
+            customPlaylists.forEach((item, index) => {
+                const opt = new Option(`Custom ${index + 1}: ${item.name || 'Unnamed'}`, item.url);
+                opt.dataset.index = index;
+                opt.dataset.isCustom = 'true';
+                select.add(opt);
+            });
+
+            if (!select.value) select.value = presets[0].url;
+            toggleDeleteButton();
+        }
+
+        function toggleDeleteButton() {
+            const selectedOpt = select.options[select.selectedIndex];
+            deleteBtn.style.display = (selectedOpt && selectedOpt.dataset.isCustom === 'true') ? 'inline-block' : 'none';
+        }
+
+        function deleteSelectedCustom() {
+            const selectedOpt = select.options[select.selectedIndex];
+            if (!selectedOpt || selectedOpt.dataset.isCustom !== 'true') return;
+
+            const index = parseInt(selectedOpt.dataset.index);
+            if (isNaN(index)) return;
+
+            if (!confirm(`Delete "${selectedOpt.text}" permanently?`)) return;
+
+            customPlaylists.splice(index, 1);
+            localStorage.setItem('customIPTVPlaylists', JSON.stringify(customPlaylists));
+
+            populateSelect();
+            loadSelected(); // auto-load default after delete
+        }
+
+        function showAddCustom() { document.getElementById('customInputGroup').style.display = 'flex'; }
+        function hideAddCustom() {
+            document.getElementById('customInputGroup').style.display = 'none';
+            document.getElementById('customUrl').value = '';
+        }
+
+        function addCustomPlaylist() {
+            const url = document.getElementById('customUrl').value.trim();
+            if (!url) return alert('Enter a valid URL');
+            let name = url.split('/').pop() || 'Custom';
+            if (name.length > 25) name = name.substring(0, 22) + '...';
+            customPlaylists.push({ url, name });
+            localStorage.setItem('customIPTVPlaylists', JSON.stringify(customPlaylists));
+            populateSelect();
+            select.value = url;
+            hideAddCustom();
+            loadPlaylist(url);
+        }
+
+        async function loadSelected() {
+            if (select.value) loadPlaylist(select.value);
+        }
+
+        async function loadPlaylist(url) {
+            document.getElementById('loading').style.display = 'block';
+            document.getElementById('channelList').innerHTML = '';
+            try {
+                const res = await fetch(url);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const text = await res.text();
+                parseM3U(text);
+                renderChannels();
+            } catch (err) {
+                alert('Load failed: ' + err.message);
+            } finally {
+                document.getElementById('loading').style.display = 'none';
+            }
+        }
+
+        // ────────────────────────────────────────────────
+        // The rest (parseM3U, favorites, renderChannels, etc.) remains the same as previous version
+        // Copy-paste from your last working code below this line:
+        // ────────────────────────────────────────────────
+
+        function parseM3U(text) {
+            channels = [];
+            const lines = text.split('\n');
+            let current = null;
+            for (let line of lines) {
+                line = line.trim();
+                if (line.startsWith('#EXTINF:')) {
+                    const comma = line.lastIndexOf(',');
+                    const name = line.substring(comma + 1).trim() || 'Unnamed';
+                    current = { name, url: '' };
+                } else if (line && !line.startsWith('#') && current) {
+                    current.url = line;
+                    channels.push(current);
+                    current = null;
+                }
+            }
+        }
+
+        function isFavorite(channel) {
+            return favorites.some(f => f.url === channel.url);
+        }
+
+        function toggleFavorite(channel) {
+            const index = favorites.findIndex(f => f.url === channel.url);
+            if (index === -1) {
+                favorites.push({ name: channel.name, url: channel.url });
+            } else {
+                favorites.splice(index, 1);
+            }
+            localStorage.setItem('iptvFavorites', JSON.stringify(favorites));
+            updateFavCount();
+            renderChannels();
+        }
+
+        function updateFavCount() {
+            document.getElementById('favCount').textContent = favorites.length;
+        }
+
+        function renderChannels() {
+            const list = document.getElementById('channelList');
+            list.innerHTML = '';
+
+            const displayList = currentView === 'favorites' ? favorites : channels;
+
+            if (displayList.length === 0) {
+                list.innerHTML = '<li class="list-group-item text-muted bg-dark">No channels' + 
+                    (currentView === 'favorites' ? ' in favorites' : '') + '.</li>';
+                return;
+            }
+
+            displayList.forEach(ch => {
+                const li = document.createElement('li');
+                li.className = 'list-group-item list-group-item-action bg-dark text-light border-secondary';
+                
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = ch.name;
+                nameSpan.onclick = () => play(ch.url);
+                nameSpan.style.cursor = 'pointer';
+                nameSpan.style.flex = '1';
+
+                const favBtn = document.createElement('button');
+                favBtn.className = 'fav-btn' + (isFavorite(ch) ? ' favorited' : '');
+                favBtn.textContent = isFavorite(ch) ? '♥' : '♡';
+                favBtn.onclick = () => toggleFavorite(ch);
+
+                li.appendChild(nameSpan);
+                li.appendChild(favBtn);
+                list.appendChild(li);
+            });
+        }
+
+        function showAllChannels() {
+            currentView = 'all';
+            renderChannels();
+        }
+
+        function showFavorites() {
+            currentView = 'favorites';
+            renderChannels();
+        }
+
+        function searchChannels() {
+            const term = document.getElementById('channelSearch').value.toLowerCase().trim();
+            document.querySelectorAll('#channelList li').forEach(li => {
+                const name = li.querySelector('span').textContent.toLowerCase();
+                li.style.display = name.includes(term) ? '' : 'none';
+            });
+        }
+
+        function play(url) {
+            if (hls) { hls.destroy(); hls = null; }
+            video.pause(); video.src = '';
+            if (Hls.isSupported() && url.includes('.m3u8')) {
+                hls = new Hls();
+                hls.loadSource(url);
+                hls.attachMedia(video);
+            } else {
+                video.src = url;
+            }
+            video.play().catch(() => {});
+        }
+
+        // Init
+        populateSelect();
+        updateFavCount();
+        window.onload = () => loadSelected();
+    </script>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
+</body>
+</html>
